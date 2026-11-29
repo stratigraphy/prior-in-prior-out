@@ -3,30 +3,34 @@
 # or TimeOptMCMC again. It is the same as prior_test_complete_analysis.R, without the parts that make the runs:
 #   Part 2. The readings: the 560 saved runs of the prior test combined into the posterior of every run and the
 #           reading of every estimate, with the geological floor.
-#   Part 3. Table 1 and Table S1 as printed.
-#   Part 4. The curve of k against age, with modBchron() of the R package WaverideR. This part is run again: it takes
+#   Part 3. Table 1 and Table S1 as printed, and the sampling of every record (Section 4.1).
+#   Part 4. The curve of k against age, with modBchron() (R/modBchron.R). This part is run again: it takes
 #           about 7 minutes per curve.
 #   Part 5. Table S2 from the 65 saved runs with the authors' own methods.
-#   Part 6. The synthetic test from the 96 saved runs, and Figure S2.
-#   Part 7. Figures 1 to 3, S1, S3 and S4.
+#   Part 6. The synthetic test from its 60 saved runs: summary (Table_synthetic_test.csv).
+#   Part 7. Figures 1 to 3, S1 and S2 (PDF).
 # The parts are numbered as in prior_test_complete_analysis.R; Part 1 there makes the 560 runs of the prior test.
 # Folders, relative to the project folder (the folder of prior_test.Rproj and this script; open prior_test.Rproj in
 # RStudio, then source this script or run it part by part):
 #   data/                   inputs: prior_test_runs.csv and authors_runs.csv (one line per run: record, method,
-#                           prior mean and SD of k of the run and the name of its file) and AstroGeo22.txt (the
-#                           Farhat et al. (2022a, 2022b) solution)
-#   output/figures/         all figures (PNG, 300 dpi)
+#                           prior mean and SD of k of the run and the name of its file), AstroGeo22.txt (the
+#                           Farhat et al. (2022a, 2022b) solution) and GTS_eras_periods.csv (eras and periods of the
+#                           time scale: ages and colours of the ICS chart)
+#   R/modBchron.R           modBchron(), the age model of the curve of k against age (Part 4)
+#   output/figures/         all figures (PDF)
 #   output/tables/          all tables as printed (CSV): Table 1, Table S1, Table S2 and the synthetic test
 #   output/saved_results/   all results. The saved runs are read from runs_prior_test/ (560 runs,
 #                           <record>_bmcmc_<shift>.rds), runs_authors/ (65 runs, <record>_authors_<shift>.rds; Dales
 #                           Gorge at -2 SD was not run: its prior mean minus 2 SD is below zero, where timeOptMCMC
-#                           stops) and runs_synthetic/ (96 runs, <record>_<shift>.rds). The readings, the curves of k
-#                           against age and the Bchron models are written here (RDS and CSV).
+#                           stops) and runs_synthetic/ (60 runs, synthetic_<record>_<shift>.rds, listed in
+#                           synthetic_runs.csv). The readings, the curves of k against age and the Bchron models are
+#                           written here (RDS and CSV).
 # Every saved run is a list with the samples of k of the whole chain (k) and the settings of the run (summary).
 
 # Packages and settings ####
 library(astrochron)
-library(WaverideR)
+# modBchron(), for the curve of k against age (Part 4); a copy in R/, so no further package is needed
+source(file.path("R", "modBchron.R"))
 # folders (relative to the project folder)
 data_dir <- "data"
 if (!dir.exists(data_dir)) {
@@ -50,43 +54,111 @@ runs$shift <- as.character(runs$shift)
 authors_runs <- read.csv(file.path(data_dir, "authors_runs.csv"), stringsAsFactors = FALSE)
 k_now <- 50.475838
 pm <- "\u00b1"
-# synthetic records: known k and age, as Sopelana L (Wu et al., 2024)
-k_true <- 52.15
-synthetic_age_Ma <- 70
 
 # Saving the figures ####
-# Every figure is saved twice in output/figures/, at 300 dpi: as PNG and as TIFF with LZW compression (TIFF is one of
-# the formats AGU asks for with a revised manuscript).
-open_figure <- function(name, device, width, height) {
-  if (device == "png") {
-    png(file.path(figures_dir, paste0(name, ".png")), width = width, height = height, units = "in", res = 300)
-  } else {
-    tiff(file.path(figures_dir, paste0(name, ".tif")), width = width, height = height, units = "in", res = 300,
-         compression = "lzw")
-  }
+# Every figure is drawn once on a PDF null device and recorded (start_figure() ... end_figure()), then written to
+# output/figures/ in each format of figure_formats: PDF (Helvetica; the text stays editable in Illustrator) and, when
+# added, TIFF (LZW) and PNG at 300 dpi.
+# The PDF uses the CP1250 encoding, which holds every letter of the record names (Pozar, Paslek, Vaureal with their
+# accents) and the plus-minus sign. The check marks and crosses of the readings are drawn as lines (draw_mark()),
+# because no standard PDF font holds them. pdf() sets every "-" as a minus sign: in the PDF, a "-" after a letter,
+# digit, ")" or "~" is therefore written as a soft hyphen, which pdf() sets as a hyphen; numbers keep the minus sign.
+figure_formats <- c("pdf")
+# for bitmap copies as well: figure_formats <- c("pdf", "tiff", "png")
+pdf_encoding <- "CP1250"
+start_figure <- function(width, height) {
+  pdf(NULL, width = width, height = height, family = "Helvetica", encoding = pdf_encoding)
+  dev.control("enable")
 }
-
-# The synthetic records and the SD of the TimeOptB prior of k at 70 Ma ####
-# 24 records: two lengths (long: 25 m, short: 14 m), four signal-to-noise ratios and three noise seeds; their runs
-# have the prior mean of k at the true value, at -2 and +2 SD of this prior SD, and a five times wider SD (w).
-prior_70 <- astrochron:::.getpriorpdfastropara(synthetic_age_Ma / 1000, 0)
-ik <- astrochron:::.getmvindex("k", 0)
-k_prior_sd <- prior_70$sigma[ik]
-synthetic_records <- NULL
-for (case in c("long", "short")) {
-  for (snr in c(0.3, 0.5, 1, 2)) {
-    for (seed in 1:3) {
-      synthetic_records <- rbind(synthetic_records, data.frame(record = paste0(case, "_snr", snr, "_s", seed),
-                                                               case = case, snr = snr, seed = seed))
+soft_hyphen <- function(v) {
+  if (inherits(v, "NativeSymbolInfo")) {
+    return(v)
+  }
+  if (is.character(v)) {
+    return(gsub("(?<=[[:alnum:])~])-", "\u00ad", v, perl = TRUE))
+  }
+  # the display list is a pairlist: changing it element by element takes a time that grows with the square of its
+  # length (100,000 elements in Figure 3), so it is changed as a list and turned back into a pairlist
+  if (is.pairlist(v) && length(v) > 0) {
+    items <- as.list(v)
+    for (i in seq_along(items)) {
+      if (!is.null(items[[i]]) && !is.symbol(items[[i]])) {
+        items[[i]] <- soft_hyphen(items[[i]])
+      }
+    }
+    return(as.pairlist(items))
+  }
+  if (is.list(v) || is.call(v) || is.expression(v)) {
+    for (i in seq_along(v)) {
+      if (!is.null(v[[i]]) && !is.symbol(v[[i]])) {
+        v[[i]] <- soft_hyphen(v[[i]])
+      }
     }
   }
+  v
 }
+end_figure <- function(name) {
+  size <- dev.size("in")
+  fig <- recordPlot()
+  invisible(dev.off())
+  for (format in figure_formats) {
+    extension <- c(pdf = ".pdf", tiff = ".tif", png = ".png")[[format]]
+    file <- file.path(figures_dir, paste0(name, extension))
+    # a file that is open in a viewer or in Illustrator is locked on Windows and cannot be replaced
+    if (file.exists(file) && !file.remove(file)) {
+      stop("Cannot replace ", file, ": close it in the PDF viewer or Illustrator and run this section again.")
+    }
+    if (format == "pdf") {
+      pdf(file, width = size[1], height = size[2], onefile = FALSE, bg = "white", family = "Helvetica",
+          encoding = pdf_encoding, useDingbats = FALSE)
+      fig_pdf <- fig
+      fig_pdf[[1]] <- soft_hyphen(fig[[1]])
+      replayPlot(fig_pdf)
+    } else if (format == "tiff") {
+      tiff(file, width = size[1], height = size[2], units = "in", res = 300, compression = "lzw", family = "sans",
+           bg = "white")
+      replayPlot(fig)
+    } else {
+      png(file, width = size[1], height = size[2], units = "in", res = 300, family = "sans", bg = "white")
+      replayPlot(fig)
+    }
+    invisible(dev.off())
+  }
+  cat("written:", name, paste0("(", paste(figure_formats, collapse = ", "), ")"), "\n")
+}
+
+# Check marks and crosses of the readings, drawn as lines ####
+# x: left edge, y: middle of the mark (user coordinates); returns the width of the mark and a space.
+draw_mark <- function(x, y, type, cex, col, lwd = 1.2) {
+  w <- 0.75 * strwidth("M", cex = cex)
+  h <- 0.75 * strheight("M", cex = cex)
+  if (type == "check") {
+    lines(x + w * c(0, 0.38, 1), y - h / 2 + h * c(0.45, 0, 1), col = col, lwd = lwd, xpd = NA)
+  }
+  if (type == "cross") {
+    segments(x + c(0, 0), y - h / 2 + h * c(0, 1), x + c(w, w), y - h / 2 + h * c(1, 0), col = col, lwd = lwd,
+             xpd = NA)
+  }
+  w + strwidth(" ", cex = cex)
+}
+
+# The runs of the synthetic test (made by Part 6 of prior_test_complete_analysis.R) ####
+synthetic_runs <- read.csv(file.path(results_dir, "synthetic_runs.csv"), stringsAsFactors = FALSE)
+synthetic_runs$shift <- as.character(synthetic_runs$shift)
 
 # Check that the saved runs are present and complete ####
 missing <- runs$output_file[!file.exists(file.path(runs_dir, runs$output_file))]
 cat(length(missing), "of", nrow(runs), "runs of the prior test missing in", runs_dir, "\n")
-present_pt <- runs$output_file[file.exists(file.path(runs_dir, runs$output_file))]
-short_pt <- present_pt[sapply(present_pt, function(f) length(readRDS(file.path(runs_dir, f))$k) != 50000)]
+# a saved run is complete when it holds all its samples
+n_of <- function(file) {
+  length(readRDS(file)$k)
+}
+short_pt <- character(0)
+for (f in runs$output_file[file.exists(file.path(runs_dir, runs$output_file))]) {
+  if (n_of(file.path(runs_dir, f)) != 50000) {
+    short_pt <- c(short_pt, f)
+  }
+}
 if (length(short_pt) > 0) {
   warning(length(short_pt), " saved prior-test runs do not have 50,000 samples: ", paste(short_pt, collapse = ", "))
 }
@@ -94,28 +166,26 @@ expected_authors <- authors_runs[!(authors_runs$method == "TimeOptMCMC" &
                                      authors_runs$prior_mean - 2 * authors_runs$prior_sd <= 0), ]
 missing <- expected_authors$output_file[!file.exists(file.path(authors_dir, expected_authors$output_file))]
 cat(length(missing), "of", nrow(expected_authors), "runs with the authors' methods missing in", authors_dir,
-    if (length(missing) > 0) paste(":", paste(missing, collapse = ", ")) else "", "\n")
-present_au <- expected_authors[file.exists(file.path(authors_dir, expected_authors$output_file)), ]
-short_au <- present_au$output_file[sapply(seq_len(nrow(present_au)), function(j) {
-  length(readRDS(file.path(authors_dir, present_au$output_file[j]))$k) != present_au$n_samples[j]
-})]
+    if (length(missing) > 0) { paste(":", paste(missing, collapse = ", ")) } else { "" }, "\n")
+short_au <- character(0)
+for (j in seq_len(nrow(expected_authors))) {
+  f <- file.path(authors_dir, expected_authors$output_file[j])
+  if (file.exists(f) && n_of(f) != expected_authors$n_samples[j]) {
+    short_au <- c(short_au, expected_authors$output_file[j])
+  }
+}
 if (length(short_au) > 0) {
   warning(length(short_au), " saved authors'-method runs do not have the expected sample count: ",
           paste(short_au, collapse = ", "))
 }
-n_missing <- 0
+missing <- synthetic_runs$output_file[!file.exists(file.path(synthetic_dir, synthetic_runs$output_file))]
+cat(length(missing), "of", nrow(synthetic_runs), "runs of the synthetic test missing in", synthetic_dir, "\n")
 short_syn <- character(0)
-for (r in synthetic_records$record) {
-  for (shift in c("-2", "0", "2", "w")) {
-    f_syn <- file.path(synthetic_dir, paste0(r, "_", shift, ".rds"))
-    if (!file.exists(f_syn)) {
-      n_missing <- n_missing + 1
-    } else if (length(readRDS(f_syn)$k) != 50000) {
-      short_syn <- c(short_syn, basename(f_syn))
-    }
+for (f in synthetic_runs$output_file[file.exists(file.path(synthetic_dir, synthetic_runs$output_file))]) {
+  if (n_of(file.path(synthetic_dir, f)) != 50000) {
+    short_syn <- c(short_syn, f)
   }
 }
-cat(n_missing, "of", 4 * nrow(synthetic_records), "runs of the synthetic test missing in", synthetic_dir, "\n")
 if (length(short_syn) > 0) {
   warning(length(short_syn), " saved synthetic-test runs do not have 50,000 samples: ",
           paste(short_syn, collapse = ", "))
@@ -474,11 +544,40 @@ for (i in seq_len(nrow(table1))) {
 write.csv(s1, file.path(tables_dir, "Table_S1.csv"), row.names = FALSE, fileEncoding = "UTF-8")
 print(t1, row.names = FALSE)
 
-# Part 4: the curve of k against age (Figures S3 and S4) ####
+# Sampling and window length of every record (Section 4.1) ####
+# Samples per shortest climatic precession cycle (k of Farhat et al. (2022) plus the largest mean g of the TimeOptB
+# prior at the age of the record) and the length of the window in 405-kyr cycles, both at the geometric middle of the
+# sedimentation-rate range of the runs. The medians compare the results that return their prior (P) with those set by
+# the data (D strong and D weak).
+sampling <- NULL
+centre_runs <- runs[runs$shift == "0", ]
+for (i in seq_len(nrow(centre_runs))) {
+  r <- centre_runs[i, ]
+  series <- read.table(r$data_file, header = TRUE)
+  step <- median(diff(series[, 1]))
+  window_m <- max(series[, 1]) - min(series[, 1])
+  g_mean <- astrochron:::.getpriorpdfastropara(r$age_Ma / 1000, 0)$mu[1:5]
+  shortest_precession_kyr <- 1296000 / (r$farhat_mean + max(g_mean)) / 1000
+  sed_middle <- sqrt(r$sedmin * r$sedmax)
+  samples_per_cycle <- shortest_precession_kyr * sed_middle / 100 / step
+  cycles_405 <- window_m / (sed_middle / 100) / 405
+  sampling <- rbind(sampling, data.frame(record = r$record, samples_per_precession_cycle = samples_per_cycle,
+                                         cycles_405_kyr = cycles_405,
+                                         reading = table1$reading[table1$record == r$record]))
+}
+write.csv(sampling, file.path(tables_dir, "Table_sampling.csv"), row.names = FALSE)
+is_p <- sampling$reading == "P"
+is_d <- sampling$reading %in% c("D strong", "D weak")
+cat("Medians, prior in, prior out (P):", round(median(sampling$samples_per_precession_cycle[is_p]), 1),
+    "samples per precession cycle,", round(median(sampling$cycles_405_kyr[is_p]), 1), "405-kyr cycles\n")
+cat("Medians, set by the data (D):    ", round(median(sampling$samples_per_precession_cycle[is_d]), 1),
+    "samples per precession cycle,", round(median(sampling$cycles_405_kyr[is_d]), 1), "405-kyr cycles\n")
+
+# Part 4: the curve of k against age (Figure S2) ####
 # The curve is built from the estimates read as set by the data (D) or by an observation (O) in Part 2, with the
 # monotone Bayesian age-depth model of Bchron (Haslett & Parnell, 2008; modified by Trayler et al., 2020), as function
-# modBchron() of the R package WaverideR (0.6.0).
-# The curve is made twice: from all these estimates (Figures S3 and S4) and from the strong ones only (Figure S3).
+# modBchron() in R/modBchron.R.
+# The curve is made twice: from all these estimates and from the strong ones only (both in Figure S2).
 # Why an age-depth model:
 #   k only increases back in time, just as age only increases with depth in a sedimentary section. modBchron() is
 #   therefore used with "age" = k (arcsec/yr) and "position" = 5000 - age (Ma), so that the youngest estimate lies
@@ -652,71 +751,39 @@ cat("authors' methods: pull above 0.7 in", sum(authors_pull > 0.7, na.rm = TRUE)
     "records; median pull", round(median(authors_pull, na.rm = TRUE), 2), "\n")
 print(s2, row.names = FALSE)
 
-# Part 6: the synthetic test from the saved runs: summary and Figure S2 ####
-# Posterior of each run after the burn-in (20%); samples below the present-day k are kept, so that a record whose
-# data point below the present-day k shows it.
-posterior_of <- function(record, shift) {
-  file <- file.path(synthetic_dir, paste0(record, "_", shift, ".rds"))
-  if (!file.exists(file)) {
-    return(c(NA, NA))
-  }
-  k <- readRDS(file)$k
-  k <- k[(floor(0.2 * length(k)) + 1):length(k)]
-  c(mean(k), sd(k))
-}
+# Part 6: the synthetic test from the saved runs ####
+# Posterior mean and SD of every run after the burn-in (20%); samples below the present-day k are kept. Pull: least-
+# squares slope of the posterior mean against the prior mean over the nine runs. Figure 2 shows every run.
 summary_table <- NULL
-for (i in seq_len(nrow(synthetic_records))) {
-  r <- synthetic_records$record[i]
-  wide <- posterior_of(r, "w")
-  centred <- posterior_of(r, "0")
-  low <- posterior_of(r, "-2")
-  high <- posterior_of(r, "2")
-  pull <- (high[1] - low[1]) / (4 * k_prior_sd)
-  summary_table <- rbind(summary_table, data.frame(synthetic_records[i, c("record", "case", "snr", "seed")],
-                                                   wide_mean = wide[1], wide_sd = wide[2],
-                                                   below_present = wide[1] < k_now, centred_mean = centred[1],
-                                                   centred_sd = centred[2], pull = pull))
+for (i in seq_len(nrow(synthetic_runs))) {
+  run <- synthetic_runs[i, ]
+  file <- file.path(synthetic_dir, run$output_file)
+  k_mean <- NA
+  k_sd <- NA
+  if (file.exists(file)) {
+    k <- readRDS(file)$k
+    k <- k[(floor(0.2 * length(k)) + 1):length(k)]
+    k_mean <- mean(k)
+    k_sd <- sd(k)
+  }
+  summary_table <- rbind(summary_table, data.frame(record = run$record, shift = run$shift,
+                                                   prior_mean = run$prior_mean, prior_sd = run$prior_sd,
+                                                   mean = k_mean, sd = k_sd))
+}
+summary_table$pull <- NA
+for (r in unique(summary_table$record)) {
+  nine <- summary_table$record == r & summary_table$shift != "w" & !is.na(summary_table$mean)
+  if (sum(nine) > 2) {
+    summary_table$pull[summary_table$record == r] <- coef(lm(mean ~ prior_mean,
+                                                             data = summary_table[nine, ]))[2]
+  }
 }
 write.csv(summary_table, file.path(tables_dir, "Table_synthetic_test.csv"), row.names = FALSE)
 print(summary_table, digits = 3, row.names = FALSE)
 
-for (device in c("png", "tiff")) {
-  open_figure("Figure_S2", device, 10, 3.6)
-  par(mfrow = c(1, 3), mar = c(4, 4, 2.2, 0.5), mgp = c(2.3, 0.7, 0))
-  snr_values <- sort(unique(summary_table$snr))
-  x <- match(summary_table$snr, snr_values)
-  x[summary_table$case == "long"] <- x[summary_table$case == "long"] - 0.12
-  x[summary_table$case == "short"] <- x[summary_table$case == "short"] + 0.12
-  symbol <- rep(16, nrow(summary_table))
-  symbol[summary_table$case == "short"] <- 17
-  colour <- rep("black", nrow(summary_table))
-  colour[summary_table$below_present] <- "#C0392B"
-  # (a) the run with the wide prior
-  plot(x, summary_table$wide_mean, pch = symbol, col = colour, xaxt = "n", xlab = "Signal-to-noise ratio (SD)",
-       ylab = "k, run with the wide prior (arcsec/yr)", main = "(a) Where do the data alone put k?",
-       ylim = range(c(summary_table$wide_mean, k_now - 1, k_true + 1), na.rm = TRUE))
-  axis(1, at = seq_along(snr_values), labels = snr_values)
-  abline(h = k_true, lty = 2)
-  abline(h = k_now, lty = 4, col = "grey40")
-  legend("bottomright", bty = "n", cex = 0.8, pch = c(16, 17, 16, NA, NA), lty = c(NA, NA, NA, 2, 4),
-         col = c("black", "black", "#C0392B", "black", "grey40"),
-         legend = c("25 m record", "14 m record", "Below present-day k", "True k", "Present-day k"))
-  # (b) the pull
-  plot(x, summary_table$pull, pch = symbol, xaxt = "n", ylim = c(0, 1.4), xlab = "Signal-to-noise ratio (SD)",
-       ylab = "Pull (posterior shift / prior shift)", main = "(b) Does the posterior follow a shifted prior?")
-  axis(1, at = seq_along(snr_values), labels = snr_values)
-  abline(h = c(0, 1), lty = 3, col = "grey50")
-  # (c) the run with the prior centred on the true value
-  plot(x, summary_table$centred_mean, pch = symbol, xaxt = "n", xlab = "Signal-to-noise ratio (SD)",
-       ylab = "k, prior centred on the true value (arcsec/yr)", main = "(c) Prior centred on the true value",
-       ylim = range(c(summary_table$centred_mean, k_true - 1, k_true + 1), na.rm = TRUE))
-  axis(1, at = seq_along(snr_values), labels = snr_values)
-  abline(h = k_true, lty = 2)
-  dev.off()
-}
-
-# Part 7: Figures 1 to 3, S1, S3 and S4 ####
-# Nothing is reweighted or interpolated between runs: every run is drawn from its own samples.
+# Part 7: Figures 1 to 3, S1 and S2 ####
+# The same code as prior_test_figures.R, which draws the figures alone from the saved results. Nothing is reweighted
+# or interpolated between runs: every run is drawn from its own samples.
 # Names of the records in the panel titles ####
 panel_name <- c(PozarCS = "Po\u017e\u00e1r-CS", DalesGorgeZhou = "Dales Gorge", ChuanlinggouShi = "Chuanlinggou (Shi)",
                 Chuanlinggou = "Chuanlinggou (Zhou)", PodBarrandovem = "Pod Barrandovem",
@@ -736,19 +803,30 @@ panel_name_of <- function(record) {
 }
 
 # Badges of the readings ####
-badge_text <- c("D strong" = "\u2713 D", "D weak" = "\u2713 D (w)", "O" = "\u2713 O", "M" = "~ M", "P" = "\u2717 P",
-                "X" = "\u2717 X", "none" = "-")
+badge_text <- c("D strong" = "D", "D weak" = "D (w)", "O" = "O", "M" = "~ M", "P" = "P", "X" = "X", "none" = "-")
+badge_mark <- c("D strong" = "check", "D weak" = "check", "O" = "check", "M" = "none", "P" = "cross", "X" = "cross",
+                "none" = "none")
 badge_colour <- c("D strong" = "#239B56", "D weak" = "#239B56", "O" = "#E67E22", "M" = "#F5B041", "P" = "#C0392B",
                   "X" = "#C0392B", "none" = "#B7950B")
-draw_badge <- function(reading, cex_b) {
+# x_left: left edge of the area of the runs (user coordinates)
+draw_badge <- function(reading, cex_b, x_left = par("usr")[1]) {
   label <- badge_text[[reading]]
+  mark <- badge_mark[[reading]]
   usr <- par("usr")
-  bx <- usr[1] + 0.03 * diff(usr[1:2])
+  pad <- 0.02 * diff(usr[1:2])
+  mark_width <- 0
+  if (mark != "none") {
+    mark_width <- 0.75 * strwidth("M", cex = cex_b) + strwidth(" ", cex = cex_b, font = 2)
+  }
+  bx <- x_left + 0.03 * diff(usr[1:2])
   by <- usr[4] - 0.03 * diff(usr[3:4])
-  bw <- strwidth(label, cex = cex_b) + 0.04 * diff(usr[1:2])
-  bh <- 1.6 * strheight(label, cex = cex_b)
+  bw <- mark_width + strwidth(label, cex = cex_b, font = 2) + 2 * pad
+  bh <- 1.6 * strheight(label, cex = cex_b, font = 2)
   rect(bx, by - bh, bx + bw, by, col = badge_colour[[reading]], border = NA)
-  text(bx + 0.02 * diff(usr[1:2]), by - bh / 2, label, adj = c(0, 0.5), cex = cex_b, col = "white", font = 2)
+  if (mark != "none") {
+    draw_mark(bx + pad, by - bh / 2, mark, cex_b, "white", lwd = 1.5)
+  }
+  text(bx + pad + mark_width, by - bh / 2, label, adj = c(0, 0.5), cex = cex_b, col = "white", font = 2)
 }
 
 # Samples of k of one run after the burn-in (20%) ####
@@ -765,7 +843,7 @@ load_run <- function(record, shift) {
   z$k[(floor(0.2 * n) + 1):n]
 }
 
-# Axis range of the panel of one record (same scale on both axes) ####
+# Axis range of the panel of one record: the Farhat et al. (2022) value +/- the same half-width on both axes ####
 panel_range <- function(q, runs) {
   m0 <- q$farhat_mean
   s0 <- q$farhat_sd
@@ -776,7 +854,10 @@ panel_range <- function(q, runs) {
     }
   }
   rng <- range(c(m0 - 2.3 * s0, m0 + 2.3 * s0, limits, q$published_mean))
-  c(max(rng[1], max(k_now, m0 - 5 * s0) - 0.5), min(rng[2], m0 + 5 * s0))
+  rng <- c(max(rng[1], max(k_now, m0 - 5 * s0) - 0.5), min(rng[2], m0 + 5 * s0))
+  # centred on the Farhat et al. (2022) value, so that its two lines cross in the middle of the panel
+  h <- max(m0 - rng[1], rng[2] - m0)
+  m0 + c(-h, h)
 }
 
 # Samples of the nine runs and of the wide run of one record inside its plausible range ####
@@ -791,14 +872,16 @@ record_samples <- function(q) {
     }
   }
   wide <- numeric(0)
+  wide_all <- numeric(0)
   k <- load_run(q$record, "w")
   if (!is.null(k)) {
     wide <- k[k >= lowest & k <= highest]
+    wide_all <- k
   }
-  list(runs = runs, wide = wide)
+  list(runs = runs, wide = wide, wide_all = wide_all)
 }
 
-# The Farhat et al. (2022a, 2022b) solution (AstroGeo22) and the TimeOptB prior of k ####
+# The Farhat et al. (2022) solution (AstroGeo22) and the TimeOptB prior of k ####
 astrogeo <- read.table(file.path(data_dir, "AstroGeo22.txt"), skip = 1)
 names(astrogeo) <- c("T", "a", "amin", "amax", "lod", "lodmin", "lodmax", "obl", "oblmin", "oblmax", "pre", "premin",
                      "premax")
@@ -816,7 +899,7 @@ for (i in seq_along(prior_age)) {
 }
 prior_mean[1] <- k_now
 
-# Broken time axis of Figures 1 and S3: 0-700 Ma over 60% of the width, 700-2600 Ma over 40% ####
+# Broken time axis of Figures 1 and S2: 0-700 Ma over 60% of the width, 700-2600 Ma over 40% ####
 t_break <- 700
 tx <- function(a) {
   ifelse(a <= t_break, 0.6 * a / t_break, 0.6 + 0.4 * (a - t_break) / (2600 - t_break))
@@ -834,8 +917,8 @@ axis_time <- function(break_marks) {
   abline(v = tx(t_break), lty = 3, col = "grey60")
 }
 
-# Geological time scale above Figures 1 and S3 (eras and periods, ICS colours from WaverideR) ####
-gts <- GTS_info[GTS_info$type %in% c("Era", "Period"), ]
+# Geological time scale above Figures 1 and S2 (eras and periods: boundaries and colours of the ICS chart) ####
+gts <- read.csv(file.path(data_dir, "GTS_eras_periods.csv"), stringsAsFactors = FALSE)
 gts <- gts[gts$top < 2600, ]
 gts$bot <- pmin(gts$bot, 2600)
 gts_bar <- function(ylo, yhi) {
@@ -862,7 +945,7 @@ gts_bar <- function(ylo, yhi) {
   }
 }
 
-# Background of Figures 1 and S3: TimeOptB prior, Farhat et al. (2022a) solution and present-day k ####
+# Background of Figures 1 and S2: TimeOptB prior, Farhat et al. (2022) solution and present-day k ####
 time_background <- function() {
   axis(2, at = c(50, 55, 60, 70, 80, 90, 100, 110, 120), las = 1)
   polygon(tx(c(prior_age, rev(prior_age))), c(prior_mean - 2 * prior_sd, rev(prior_mean + 2 * prior_sd)),
@@ -876,40 +959,116 @@ time_background <- function() {
 # Figure 1: the published estimates ####
 method_pch <- c("TimeOptMCMC" = 17, "TimeOptB" = 16, "TimeOptBMCMC" = 15)
 method_colour <- c("TimeOptMCMC" = "#7D3C98", "TimeOptB" = "#2E86C1", "TimeOptBMCMC" = "#B9770E")
-for (device in c("png", "tiff")) {
-  open_figure("Figure1", device, 10, 5.2)
-  layout(matrix(1:2, ncol = 1), heights = c(1, 0.16))
-  par(mar = c(3.8, 4.2, 2.6, 1), mgp = c(2.4, 0.7, 0))
-  plot(NA, xlim = c(0, 1), ylim = c(48, 125), log = "y", xaxs = "i", xaxt = "n", yaxt = "n", xlab = "Age (Ma)",
-       ylab = "k (arcsec/yr, log scale)")
-  axis_time(TRUE)
-  time_background()
-  abline(h = k_now, lty = 4, col = "grey40")
-  colours <- method_colour[table1$published_method]
-  arrows(tx(table1$age_Ma), table1$published_mean - table1$published_sd, tx(table1$age_Ma),
-         table1$published_mean + table1$published_sd, angle = 90, code = 3, length = 0.012, col = colours)
-  points(tx(table1$age_Ma), table1$published_mean, pch = method_pch[table1$published_method], col = colours, cex = 1)
-  box()
-  u <- par("usr")
-  gts_bar(10^u[4] * 1.005, 10^u[4] * 1.10)
-  par(mar = c(0, 0, 0, 0))
-  plot.new()
-  legend("center", ncol = 3, bty = "n", cex = 0.8,
-         pch = c(16, 17, 15, NA, NA, NA, NA), lty = c(NA, NA, NA, 1, 2, 4, NA),
-         col = c(method_colour[c("TimeOptB", "TimeOptMCMC", "TimeOptBMCMC")], "black", "grey45", "grey40", NA),
-         lwd = c(NA, NA, NA, 1.6, 1, 1, NA),
-         legend = c("TimeOptB", "TimeOptMCMC", "TimeOptBMCMC", "Farhat et al. (2022a) solution and envelope",
-                    "TimeOptB prior and 2 SD band", "Present-day k", ""))
-  dev.off()
-}
+start_figure(10, 5.2)
+layout(matrix(1:2, ncol = 1), heights = c(1, 0.16))
+par(mar = c(3.8, 4.2, 2.6, 1), mgp = c(2.4, 0.7, 0))
+plot(NA, xlim = c(0, 1), ylim = c(48, 125), log = "y", xaxs = "i", xaxt = "n", yaxt = "n", xlab = "Age (Ma)",
+     ylab = "k (arcsec/yr, log scale)")
+axis_time(TRUE)
+time_background()
+abline(h = k_now, lty = 4, col = "grey40")
+colours <- method_colour[table1$published_method]
+arrows(tx(table1$age_Ma), table1$published_mean - table1$published_sd, tx(table1$age_Ma),
+       table1$published_mean + table1$published_sd, angle = 90, code = 3, length = 0.012, col = colours)
+points(tx(table1$age_Ma), table1$published_mean, pch = method_pch[table1$published_method], col = colours, cex = 1)
+box()
+u <- par("usr")
+gts_bar(10^u[4] * 1.005, 10^u[4] * 1.10)
+par(mar = c(0, 0, 0, 0))
+plot.new()
+legend("center", ncol = 3, bty = "n", cex = 0.8,
+       pch = c(16, 17, 15, NA, NA, NA, NA), lty = c(NA, NA, NA, 1, 2, 4, NA),
+       col = c(method_colour[c("TimeOptB", "TimeOptMCMC", "TimeOptBMCMC")], "black", "grey45", "grey40", NA),
+       lwd = c(NA, NA, NA, 1.6, 1, 1, NA),
+       legend = c("TimeOptB", "TimeOptMCMC", "TimeOptBMCMC", "Farhat et al. (2022) solution and envelope",
+                  "TimeOptB prior and 2 sd band", "Present-day k", ""))
+end_figure("Figure1")
 
-# Figures 2 and 3: one column per TimeOptBMCMC run ####
+# Figure 3: one column per TimeOptBMCMC run ####
 # x: the prior mean of k of the nine runs (each run fills a column 0.5 SD wide, centred on its prior mean); y: k.
 # The colour of a cell is the density of the run's samples relative to the highest density of that run: darkest
 # within 2 times of the maximum, then 10, 100, 10^3 and 10^4 times less. Points: posterior mean of each run.
 blues <- c("#DEEBF7", "#C6DBEF", "#9ECAE1", "#4292C6", "#08519C")
 levels_log10 <- c(-4, -3, -2, -1, log10(0.5))
-matrix_panel <- function(i, label, cex_t = 0.5, cex_b = 0.5) {
+# The two extra columns of a panel: published k +/- 1 SD (left, "publ.") and the run with the wide prior (right,
+# "wide"), each 0.5 SD wide and set apart from the nine runs by a thin line; the x range of the panel is widened by
+# column_space on both sides to hold them.
+column_space <- 1.1
+publ_fill <- "#F1948A"
+publ_border <- "#C0392B"
+greys <- c("#F2F3F4", "#D5D8DC", "#ABB2B9", "#808B96", "#566573")
+# short = TRUE: the single letters "P" (published) and "W" (wide prior) instead of "publ." and "wide", large enough to
+# read in the small panels of Figures 3 and S1
+extra_columns <- function(q, rng, xlim, wide, style, cex_l, wide_all, short = FALSE) {
+  s0 <- q$farhat_sd
+  abline(v = rng, col = "grey40", lwd = 0.8)
+  xp <- (xlim[1] + rng[1]) / 2
+  rect(xp - 0.25 * s0, q$published_mean - q$published_sd, xp + 0.25 * s0, q$published_mean + q$published_sd,
+       col = publ_fill, border = publ_border, lwd = 0.8)
+  segments(xp - 0.25 * s0, q$published_mean, xp + 0.25 * s0, q$published_mean, col = "#922B21", lwd = 2, lend = 1)
+  xw <- (rng[2] + xlim[2]) / 2
+  if (length(wide) > 50) {
+    if (style == "density") {
+      ny <- 300
+      yg <- seq(rng[1], rng[2], length.out = ny + 1)
+      d <- density(wide, n = 1024, from = rng[1], to = rng[2], bw = max(bw.nrd0(wide), diff(rng) / 400))
+      dy <- approx(d$x, d$y, xout = (yg[-1] + yg[-(ny + 1)]) / 2)$y
+      class <- findInterval(log10(pmax(dy, 1e-300) / max(dy)), levels_log10)
+      for (j in which(class > 0)) {
+        rect(xw - 0.25 * s0, yg[j], xw + 0.25 * s0, yg[j + 1], col = greys[class[j]], border = greys[class[j]],
+             lwd = 0.3)
+      }
+    } else {
+      d <- density(wide, n = 256, from = min(wide), to = max(wide))
+      w <- 0.22 * s0 * d$y / max(d$y)
+      polygon(c(xw - w, rev(xw + w)), c(d$x, rev(d$x)), col = "#ABB2B9", border = "#566573", lwd = 0.3)
+      segments(xw, mean(wide) - sd(wide), xw, mean(wide) + sd(wide), lwd = 0.7)
+    }
+    points(xw, mean(wide), pch = 23, bg = "white", col = "black", cex = 0.9, lwd = 0.8)
+  }
+  # the labels are made smaller where needed, so that they stay inside their column
+  fit <- 0.85 * column_space * s0 / max(strwidth(c("publ.", "wide"), cex = 1, font = 3))
+  cex_fit <- min(cex_l, fit)
+  # (almost) no sample of the run with the wide prior inside the plausible range: an arrowhead at the edge of the
+  # panel points to where its samples lie (below the geological floor or above the model value + 5 SD), with their
+  # mean
+  if (length(wide) <= 50 && length(wide_all) > 50) {
+    above <- mean(wide_all) > rng[2]
+    y_arrow <- rng[1] + 0.05 * diff(rng)
+    y_value <- rng[1] + 0.13 * diff(rng)
+    pch_arrow <- 25
+    if (above) {
+      y_arrow <- rng[2] - 0.17 * diff(rng)
+      y_value <- rng[2] - 0.25 * diff(rng)
+      pch_arrow <- 24
+    }
+    points(xw, y_arrow, pch = pch_arrow, bg = "black", col = "black", cex = 0.8)
+    cex_value <- cex_fit
+    if (short) {
+      cex_value <- 0.9 * cex_l
+    }
+    text(xw, y_value, sprintf("%.0f", mean(wide_all)), cex = cex_value, font = 2)
+  }
+  y_top <- rng[2] - 0.03 * diff(rng)
+  labels <- c("publ.", "wide")
+  font_l <- 3
+  if (short) {
+    labels <- c("P", "W")
+    font_l <- 2
+    cex_fit <- 1.3 * cex_l
+  }
+  # on a white box, so that a label stays readable where the column below it is drawn up to the top
+  for (j in 1:2) {
+    x_mid <- c(xp, xw)[j]
+    label <- labels[j]
+    half <- 0.55 * strwidth(label, cex = cex_fit, font = font_l)
+    rect(x_mid - half, y_top - 1.3 * strheight(label, cex = cex_fit, font = font_l), x_mid + half,
+         y_top + 0.2 * strheight(label, cex = cex_fit, font = font_l), col = "white", border = NA)
+    text(x_mid, y_top, label, cex = cex_fit, font = font_l, adj = c(0.5, 1))
+  }
+}
+
+matrix_panel <- function(i, label, cex_t = 0.68, cex_b = 1) {
   q <- table1[i, ]
   m0 <- q$farhat_mean
   s0 <- q$farhat_sd
@@ -917,7 +1076,11 @@ matrix_panel <- function(i, label, cex_t = 0.5, cex_b = 0.5) {
   q$probs_low <- 0.002
   q$probs_high <- 0.998
   rng <- panel_range(q, samples$runs)
-  plot(NA, xlim = rng, ylim = rng, xlab = "", ylab = "", las = 1, xaxs = "i", yaxs = "i")
+  xlim <- rng + c(-1, 1) * column_space * s0
+  plot(NA, xlim = xlim, ylim = rng, xlab = "", ylab = "", las = 1, xaxs = "i", yaxs = "i", xaxt = "n")
+  # ticks only below the nine runs, not below the two extra columns
+  ticks <- axTicks(1)
+  axis(1, at = ticks[ticks >= rng[1] & ticks <= rng[2]])
   ny <- 300
   yg <- seq(rng[1], rng[2], length.out = ny + 1)
   for (s in names(samples$runs)) {
@@ -934,86 +1097,225 @@ matrix_panel <- function(i, label, cex_t = 0.5, cex_b = 0.5) {
     for (j in which(class > 0)) {
       rect(x0, yg[j], x1, yg[j + 1], col = blues[class[j]], border = blues[class[j]], lwd = 0.3)
     }
-    points((x0 + x1) / 2, mean(k), pch = 16, cex = 0.3, col = "black")
+    points((x0 + x1) / 2, mean(k), pch = 21, bg = "white", col = "black", cex = 0.65, lwd = 0.6)
   }
   if (q$floor > rng[1]) {
-    rect(rng[1] - 100, rng[1] - 100, rng[2] + 100, q$floor, col = "grey80", border = NA)
+    rect(xlim[1] - 100, rng[1] - 100, xlim[2] + 100, q$floor, col = "grey80", border = NA)
   }
+  clip(rng[1], rng[2], rng[1], rng[2])
   abline(0, 1, lty = 3, col = "grey20")
+  do.call("clip", as.list(par("usr")))
   abline(h = m0, v = m0, lty = 5, col = "#1E8449")
-  points(rng[1], q$published_mean, pch = 15, col = "#C0392B", cex = 0.9, xpd = NA)
-  wide <- samples$wide
-  if (length(wide) > 50) {
-    segments(rng[2], mean(wide) - sd(wide), rng[2], mean(wide) + sd(wide), col = "grey35", lwd = 2.5, xpd = NA,
-             lend = 1)
-    points(rng[2], mean(wide), pch = 23, bg = "white", col = "grey25", cex = 0.6, xpd = NA)
-  }
+  extra_columns(q, rng, xlim, samples$wide, "density", cex_b, samples$wide_all, short = TRUE)
   box()
-  mtext(paste0(label, "  ", panel_name_of(q$record), ", ", round(q$age_Ma), " Ma"), side = 3, line = 0.25, cex = cex_t,
-        font = 2)
-  draw_badge(q$reading, cex_b)
+  # title on two lines (code and record, then age), so that it can be set larger than the width of the panel allows
+  mtext(paste0(label, "  ", panel_name_of(q$record)), side = 3, line = 1.05, cex = cex_t, font = 2)
+  mtext(paste0(round(q$age_Ma), " Ma"), side = 3, line = 0.2, cex = cex_t)
+  draw_badge(q$reading, cex_b, rng[1])
 }
 matrix_legend <- function(cex) {
-  legend("center", ncol = 3, bty = "n", cex = cex,
-         pch = c(22, 22, 22, 22, 22, 16, 15, 23, NA, NA, 22, 22, 22, 22, 22),
-         pt.bg = c(rev(blues), NA, NA, "white", NA, NA, "grey80", "#239B56", "#E67E22", "#F5B041", "#C0392B"),
-         pt.cex = c(1.6, 1.6, 1.6, 1.6, 1.6, 0.6, 0.9, 0.8, NA, NA, 1.6, 1.6, 1.6, 1.6, 1.6),
-         lty = c(NA, NA, NA, NA, NA, NA, NA, NA, 3, 5, NA, NA, NA, NA, NA),
-         col = c(rep("grey40", 5), "black", "#C0392B", "grey25", "grey20", "#1E8449", "grey80", "#239B56", "#E67E22",
-                 "#F5B041", "#C0392B"),
-         legend = c("Density of one run: within 2x of its maximum", "10x less", "100x less", "1,000x less",
-                    "10,000x less", "Posterior mean of the run", "Published k (left edge)",
-                    paste("Run with a wide prior, mean", pm, "1 SD (right edge)"), "Posterior = prior mean (1:1 line)",
-                    "Farhat et al. (2022a) value at that age", "Below the geological floor",
-                    "\u2713 D: set by the data (w: weak)", "\u2713 O: a stated observation picks the solution",
-                    "~ M: a solution at the model value (an observation is needed)",
-                    "\u2717 P: prior in, prior out; X: no plausible answer"))
+  leg <- legend("center", ncol = 2, bty = "n", cex = cex, x.intersp = 0.8, text.width = c(0.33, 0.33),
+                pch = c(22, 22, 22, 22, 22, 21, NA, NA, 22, 22, 25, 22, 22, 22, 22, 22),
+                pt.bg = c(rev(blues), "white", NA, NA, publ_fill, greys[4], "black", "grey80", "#239B56", "#E67E22",
+                          "#F5B041", "#C0392B"),
+                pt.cex = c(1.6, 1.6, 1.6, 1.6, 1.6, 0.9, NA, NA, 1.6, 1.6, 0.8, 1.6, 1.6, 1.6, 1.6, 1.6),
+                lty = c(NA, NA, NA, NA, NA, NA, 3, 5, NA, NA, NA, NA, NA, NA, NA, NA),
+                col = c(rep("grey40", 5), "black", "grey20", "#1E8449", publ_border, greys[5], "black", "grey80",
+                        "#239B56", "#E67E22", "#F5B041", "#C0392B"),
+                legend = c("Density of one run: within 2x of its maximum", "10x less", "100x less", "1000x less",
+                           "10^4x less", "Posterior mean of the run", "Posterior = prior mean (1:1 line)",
+                           "Farhat et al. (2022) value at that age",
+                           paste("P: published k", pm, "1 SD (line: mean)"),
+                           "W: run with a five-times wider prior",
+                           "Arrowhead and value: its mean, outside the plausible range",
+                           "Below the geological floor", "     D: set by the data (w: weak)",
+                           "     O: a stated observation picks the solution",
+                           "~ M: a solution at the model value (an observation is needed)",
+                           "     P: prior in, prior out; X: no plausible answer"))
+  # the check marks and the cross in front of D, O and P
+  marks <- c(13, 14, 16)
+  types <- c("check", "check", "cross")
+  for (j in seq_along(marks)) {
+    draw_mark(leg$text$x[marks[j]], leg$text$y[marks[j]], types[j], cex, "black")
+  }
 }
 n_records <- nrow(table1)
 n_columns <- 7
 n_rows <- ceiling(n_records / n_columns)
 
-# Figure 2: four examples ####
-examples <- c("Chang", "WalvisRidge", "TorreDeBusi", "Hakatai")
-for (device in c("png", "tiff")) {
-  open_figure("Figure2", device, 10, 3.9)
-  layout(rbind(1:4, rep(5, 4)), heights = c(2.7, 1.2))
-  par(mar = c(2.6, 3.2, 1.8, 0.9), mgp = c(1.6, 0.4, 0), tcl = -0.25, cex.axis = 0.75, pty = "s")
-  for (j in seq_along(examples)) {
-    matrix_panel(which(table1$record == examples[j]), paste0("(", letters[j], ")"), cex_t = 0.75, cex_b = 0.7)
-    mtext("prior mean of k", side = 1, line = 1.5, cex = 0.6)
-    if (j == 1) {
-      mtext("posterior of k (arcsec/yr)", side = 2, line = 2.1, cex = 0.6)
+# Figure 2: the readings, shown with synthetic records with a known k ####
+# Synthetic records with a known k (the TimeOptB value at their age: 58.30 arcsec/yr at 300 Ma, 52.15 arcsec/yr at
+# 70 Ma), each run as the published estimates: nine runs with the prior mean at -2 to +2 SD of the TimeOptB prior SD
+# (1.55 and 0.35 arcsec/yr) and one run with a five times wider prior (wide). Colour: density of the samples of a run
+# relative to its maximum, as in Figure 3; dots: posterior means; green dashed lines: the true k. Samples below
+# the present-day k are kept. Pull: least-squares slope of the posterior mean against the prior mean over the nine
+# runs. The design of the records is in synthetic_runs.csv (Part 6 of prior_test_complete_analysis.R).
+synthetic_dir <- file.path(results_dir, "runs_synthetic")
+synthetic_runs <- read.csv(file.path(results_dir, "synthetic_runs.csv"), stringsAsFactors = FALSE)
+synthetic_runs$shift <- as.character(synthetic_runs$shift)
+# the records in the order of the panels, with their titles
+# top row: set by the data (D), bottom row: prior in, prior out (P), read as the published results (Text S1)
+synthetic_panels <- c(flat_c = "D strong: set by the data (40 m, SNR 2)",
+                      flat = "D weak: two chains stuck (50 m, SNR 4)",
+                      flat_b = "D weak: one chain stuck (50 m, SNR 1)",
+                      prior70 = "P: one solution (70 Ma, 30 m, SNR 0.4)",
+                      multimodal = "P: several solutions (50 m, SNR 2, rate change)",
+                      steep = "P: solution jumps (50 m, SNR 2, rate change)")
+load_synthetic <- function(record, shift) {
+  file <- file.path(synthetic_dir, paste0("synthetic_", record, "_", shift, ".rds"))
+  if (!file.exists(file)) {
+    return(NULL)
+  }
+  k <- readRDS(file)$k
+  k[(floor(0.2 * length(k)) + 1):length(k)]
+}
+# One column of density cells (x_mid +/- half), coloured relative to the highest density of the run ####
+density_column <- function(k, x_mid, half, rng, palette) {
+  ny <- 300
+  yg <- seq(rng[1], rng[2], length.out = ny + 1)
+  d <- density(k, n = 1024, from = rng[1], to = rng[2], bw = max(bw.nrd0(k), diff(rng) / 400))
+  dy <- approx(d$x, d$y, xout = (yg[-1] + yg[-(ny + 1)]) / 2)$y
+  class <- findInterval(log10(pmax(dy, 1e-300) / max(dy)), levels_log10)
+  for (j in which(class > 0)) {
+    rect(x_mid - half, yg[j], x_mid + half, yg[j + 1], col = palette[class[j]], border = palette[class[j]],
+         lwd = 0.3)
+  }
+}
+synthetic_panel <- function(record, label, cex_t) {
+  # true k and prior SD of the record: the prior of its run at 0 SD
+  centre <- synthetic_runs[synthetic_runs$record == record & synthetic_runs$shift == "0", ]
+  k_true <- centre$prior_mean
+  s0 <- centre$prior_sd
+  shifts <- as.character(seq(-2, 2, by = 0.5))
+  runs_k <- list()
+  for (shift in shifts) {
+    runs_k[[shift]] <- load_synthetic(record, shift)
+  }
+  wide <- load_synthetic(record, "w")
+  # axes centred on the true k, wide enough for 99.6% of the samples of the nine runs (2.6 to 5 SD)
+  limits <- c(k_true - 2.6 * s0, k_true + 2.6 * s0)
+  for (k in runs_k) {
+    if (length(k) > 50) {
+      limits <- c(limits, quantile(k, c(0.002, 0.998)))
     }
   }
-  par(mar = c(0, 0, 0, 0), pty = "m")
-  plot.new()
-  matrix_legend(0.72)
-  dev.off()
+  h <- min(max(abs(limits - k_true)), 5 * s0)
+  rng <- k_true + c(-h, h)
+  # y range: the same as the x range, extended when the mean of the run with the wide prior lies outside it, so that
+  # 99% of its samples are shown (the y axis then has a larger range than the x axis)
+  yr <- rng
+  if (length(wide) > 50 && (mean(wide) < rng[1] || mean(wide) > rng[2])) {
+    yr <- c(min(rng[1], quantile(wide, 0.005)), max(rng[2], quantile(wide, 0.995)))
+  }
+  xlim <- c(rng[1], rng[2] + column_space * s0)
+  plot(NA, xlim = xlim, ylim = yr, xlab = "", ylab = "", las = 1, xaxs = "i", yaxs = "i", xaxt = "n")
+  ticks <- axTicks(1)
+  axis(1, at = ticks[ticks >= rng[1] & ticks <= rng[2]])
+  if (k_now > yr[1]) {
+    rect(xlim[1] - 100, yr[1] - 100, xlim[2] + 100, k_now, col = "grey80", border = NA)
+  }
+  means <- rep(NA, length(shifts))
+  for (m in seq_along(shifts)) {
+    k <- runs_k[[shifts[m]]]
+    if (length(k) > 50) {
+      x_mid <- k_true + as.numeric(shifts[m]) * s0
+      density_column(k, x_mid, 0.25 * s0, yr, blues)
+      points(x_mid, mean(k), pch = 21, bg = "white", col = "black", cex = 0.65, lwd = 0.6)
+      means[m] <- mean(k)
+    }
+  }
+  clip(rng[1], rng[2], yr[1], yr[2])
+  abline(0, 1, lty = 3, col = "grey20")
+  do.call("clip", as.list(par("usr")))
+  abline(h = k_true, v = k_true, lty = 5, col = "#1E8449")
+  abline(v = rng[2], col = "grey40", lwd = 0.8)
+  # the run with the wide prior, in the column at the right
+  xw <- rng[2] + column_space * s0 / 2
+  if (length(wide) > 50) {
+    density_column(wide, xw, 0.25 * s0, yr, greys)
+    mw <- mean(wide)
+    if (mw >= yr[1] && mw <= yr[2]) {
+      points(xw, mw, pch = 23, bg = "white", col = "black", cex = 0.9, lwd = 0.8)
+    } else {
+      # mean outside the panel: an arrowhead at the edge and the value
+      above <- mw > yr[2]
+      y_mark <- yr[1] + 0.06 * diff(yr)
+      if (above) {
+        y_mark <- yr[2] - 0.16 * diff(yr)
+      }
+      rect(xw - 0.45 * column_space * s0, y_mark - 0.12 * diff(yr), xw + 0.45 * column_space * s0,
+           y_mark + 0.12 * diff(yr), col = "white", border = NA)
+      points(xw, y_mark + c(-0.05, 0.05)[1 + above] * diff(yr), pch = c(25, 24)[1 + above], bg = "black",
+             col = "black", cex = 0.9)
+      text(xw, y_mark + c(0.05, -0.05)[1 + above] * diff(yr), sprintf("%.1f", mw), cex = 1.1 * cex_t, font = 2)
+    }
+  }
+  # "W": the run with the wide prior
+  fit <- 0.85 * column_space * s0 / strwidth("W", cex = 1, font = 2)
+  cex_w <- min(1.6 * cex_t, fit)
+  y_top <- yr[2] - 0.03 * diff(yr)
+  half <- 0.55 * strwidth("W", cex = cex_w, font = 2)
+  rect(xw - half, y_top - 1.3 * strheight("W", cex = cex_w, font = 2), xw + half,
+       y_top + 0.2 * strheight("W", cex = cex_w, font = 2), col = "white", border = NA)
+  text(xw, y_top, "W", cex = cex_w, font = 2, adj = c(0.5, 1))
+  # pull over the nine runs
+  ok <- is.finite(means)
+  pull <- NA
+  if (sum(ok) > 2) {
+    pull <- coef(lm(means[ok] ~ as.numeric(shifts[ok])))[2] / s0
+  }
+  text(rng[1] + 0.04 * diff(rng), yr[2] - 0.04 * diff(yr), sprintf("pull %.2f", pull), adj = c(0, 1),
+       cex = 1.2 * cex_t, font = 2)
+  box()
+  mtext(label, side = 3, line = 0.25, cex = cex_t, font = 2)
 }
+start_figure(10, 2 * 3.1 + 1.1)
+layout(rbind(matrix(1:6, nrow = 2, byrow = TRUE), rep(7, 3)), heights = c(3.1, 3.1, 1.1))
+par(mar = c(2.8, 3.6, 1.8, 0.9), mgp = c(1.6, 0.45, 0), tcl = -0.25, cex.axis = 1.1, pty = "s")
+for (p in seq_along(synthetic_panels)) {
+  synthetic_panel(names(synthetic_panels)[p], paste0("(", letters[p], ")  ", synthetic_panels[[p]]), 0.75)
+  mtext("prior mean of k", side = 1, line = 1.75, cex = 0.75)
+  if (p %% 3 == 1) {
+    mtext("posterior of k (arcsec/yr)", side = 2, line = 2.5, cex = 0.75)
+  }
+}
+par(mar = c(0, 0, 0, 0), pty = "m")
+plot.new()
+legend("center", ncol = 2, bty = "n", cex = 1.05,
+       pch = c(22, 22, 22, 22, 22, 21, 22, NA, NA, 22),
+       pt.bg = c(rev(blues), "white", greys[4], NA, NA, "grey80"),
+       pt.cex = c(1.6, 1.6, 1.6, 1.6, 1.6, 0.9, 1.6, NA, NA, 1.6),
+       lty = c(NA, NA, NA, NA, NA, NA, NA, 5, 3, NA),
+       col = c(rep("grey40", 5), "black", greys[5], "#1E8449", "grey20", "grey80"),
+       legend = c("Density of one run: within 2x of its maximum", "10x less", "100x less", "1000x less",
+                  "10^4x less", "Posterior mean of the run",
+                  "W: run with a five-times wider prior (density in grey; diamond: mean)",
+                  "True k of the record", "Posterior = prior mean (1:1 line)", "Below the present-day k"))
+end_figure("Figure2")
 
 # Figure 3: all 56 estimates ####
-for (device in c("png", "tiff")) {
-  open_figure("Figure3", device, 10, 1.5 * n_rows + 1.1)
-  layout(rbind(matrix(1:(n_columns * n_rows), nrow = n_rows, byrow = TRUE), rep(n_columns * n_rows + 1, n_columns)),
-         heights = c(rep(1.5, n_rows), 1.1))
-  par(mar = c(1.3, 1.9, 1.5, 0.6), mgp = c(1.2, 0.3, 0), tcl = -0.2, cex.axis = 0.58, pty = "s")
-  for (i in seq_len(n_records)) {
-    matrix_panel(i, paste0(LETTERS[(i - 1) %/% n_columns + 1], (i - 1) %% n_columns + 1))
-  }
-  for (j in seq_len(n_columns * n_rows - n_records)) {
-    plot.new()
-  }
-  par(mar = c(0, 0, 0, 0), pty = "m")
-  plot.new()
-  matrix_legend(0.6)
-  mtext(paste("x: prior mean of k (arcsec/yr), nine TimeOptBMCMC runs at -2 to +2 SD (one column each); ",
-              "y: posterior of k (arcsec/yr)"), side = 3, line = -0.9, cex = 0.6)
-  dev.off()
+# Text sizes are chosen for the printed width of the page (about 17 cm): the 10-inch figure is reduced to about
+# two thirds, so text of at least 9 points here (cex 0.75 of 12 points) prints at 6 points or more. layout() with more
+# than two rows sets par("cex") to 0.66, which multiplies cex.axis, the badges and the legend, but not mtext().
+start_figure(10, 1.55 * n_rows + 1.4)
+layout(rbind(matrix(1:(n_columns * n_rows), nrow = n_rows, byrow = TRUE), rep(n_columns * n_rows + 1, n_columns)),
+       heights = c(rep(1.55, n_rows), 1.4))
+par(mar = c(1.9, 2.8, 2.2, 0.5), mgp = c(1.2, 0.35, 0), tcl = -0.2, cex.axis = 1.2, pty = "s")
+for (i in seq_len(n_records)) {
+  matrix_panel(i, paste0(LETTERS[(i - 1) %/% n_columns + 1], (i - 1) %% n_columns + 1))
 }
+for (j in seq_len(n_columns * n_rows - n_records)) {
+  plot.new()
+}
+par(mar = c(0, 0, 0, 0), pty = "m")
+plot.new()
+matrix_legend(1.1)
+mtext(paste("x: prior mean of k (arcsec/yr), nine TimeOptBMCMC runs at -2 to +2 SD (one column each); ",
+            "y: posterior of k (arcsec/yr)"), side = 3, line = -0.9, cex = 0.75)
+end_figure("Figure3")
 
 # Figure S1: the runs of Figure 3 as violins ####
-violin_panel <- function(i, label, cex_t = 0.5, cex_b = 0.5) {
+violin_panel <- function(i, label, cex_t = 0.68, cex_b = 1) {
   q <- table1[i, ]
   m0 <- q$farhat_mean
   s0 <- q$farhat_sd
@@ -1021,16 +1323,17 @@ violin_panel <- function(i, label, cex_t = 0.5, cex_b = 0.5) {
   q$probs_low <- 0.005
   q$probs_high <- 0.995
   rng <- panel_range(q, samples$runs)
-  plot(NA, xlim = rng, ylim = rng, xlab = "", ylab = "", las = 1)
+  xlim <- rng + c(-1, 1) * column_space * s0
+  plot(NA, xlim = xlim, ylim = rng, xlab = "", ylab = "", las = 1, xaxs = "i", yaxs = "i", xaxt = "n")
+  # ticks only below the nine runs, not below the two extra columns
+  ticks <- axTicks(1)
+  axis(1, at = ticks[ticks >= rng[1] & ticks <= rng[2]])
   if (q$floor > rng[1]) {
-    rect(rng[1] - 100, rng[1] - 100, rng[2] + 100, q$floor, col = "grey85", border = NA)
+    rect(xlim[1] - 100, rng[1] - 100, xlim[2] + 100, q$floor, col = "grey85", border = NA)
   }
-  wide <- samples$wide
-  if (length(wide) > 50) {
-    rect(rng[1] - 100, mean(wide) - sd(wide), rng[2] + 100, mean(wide) + sd(wide), col = "#D5D8DC80", border = NA)
-    abline(h = mean(wide), col = "grey50", lwd = 0.8)
-  }
+  clip(rng[1], rng[2], rng[1], rng[2])
   abline(0, 1, lty = 3, col = "grey30")
+  do.call("clip", as.list(par("usr")))
   abline(h = m0, v = m0, lty = 5, col = "#1E8449")
   half_width <- 0.22 * s0
   for (s in names(samples$runs)) {
@@ -1043,43 +1346,47 @@ violin_panel <- function(i, label, cex_t = 0.5, cex_b = 0.5) {
     w <- half_width * d$y / max(d$y)
     polygon(c(x - w, rev(x + w)), c(d$x, rev(d$x)), col = "#5DADE2", border = "#1F618D", lwd = 0.3)
     segments(x, mean(k) - sd(k), x, mean(k) + sd(k), lwd = 0.7)
-    points(x, mean(k), pch = 16, cex = 0.35)
+    points(x, mean(k), pch = 21, bg = "white", col = "black", cex = 0.65, lwd = 0.6)
   }
-  points(rng[1], q$published_mean, pch = 15, col = "#C0392B", cex = 0.9, xpd = NA)
+  extra_columns(q, rng, xlim, samples$wide, "violin", cex_b, samples$wide_all, short = TRUE)
   box()
-  mtext(paste0(label, "  ", panel_name_of(q$record), ", ", round(q$age_Ma), " Ma"), side = 3, line = 0.25, cex = cex_t,
-        font = 2)
-  draw_badge(q$reading, cex_b)
+  # title on two lines (code and record, then age), so that it can be set larger than the width of the panel allows
+  mtext(paste0(label, "  ", panel_name_of(q$record)), side = 3, line = 1.05, cex = cex_t, font = 2)
+  mtext(paste0(round(q$age_Ma), " Ma"), side = 3, line = 0.2, cex = cex_t)
+  draw_badge(q$reading, cex_b, rng[1])
 }
-for (device in c("png", "tiff")) {
-  open_figure("Figure_S1", device, 10, 1.5 * n_rows + 0.9)
-  layout(rbind(matrix(1:(n_columns * n_rows), nrow = n_rows, byrow = TRUE), rep(n_columns * n_rows + 1, n_columns)),
-         heights = c(rep(1.5, n_rows), 0.9))
-  par(mar = c(1.3, 1.9, 1.5, 0.4), mgp = c(1.2, 0.3, 0), tcl = -0.2, cex.axis = 0.58, pty = "s")
-  for (i in seq_len(n_records)) {
-    violin_panel(i, paste0(LETTERS[(i - 1) %/% n_columns + 1], (i - 1) %% n_columns + 1))
-  }
-  for (j in seq_len(n_columns * n_rows - n_records)) {
-    plot.new()
-  }
-  par(mar = c(0, 0, 0, 0), pty = "m")
+# text sizes as in Figure 3
+start_figure(10, 1.55 * n_rows + 1.2)
+layout(rbind(matrix(1:(n_columns * n_rows), nrow = n_rows, byrow = TRUE), rep(n_columns * n_rows + 1, n_columns)),
+       heights = c(rep(1.55, n_rows), 1.2))
+par(mar = c(1.9, 2.8, 2.2, 0.5), mgp = c(1.2, 0.35, 0), tcl = -0.2, cex.axis = 1.2, pty = "s")
+for (i in seq_len(n_records)) {
+  violin_panel(i, paste0(LETTERS[(i - 1) %/% n_columns + 1], (i - 1) %% n_columns + 1))
+}
+for (j in seq_len(n_columns * n_rows - n_records)) {
   plot.new()
-  legend("center", ncol = 3, bty = "n", cex = 0.62,
-         pch = c(22, 16, 22, 15, NA, NA, 22),
-         pt.bg = c("#5DADE2", NA, "#D5D8DC", NA, NA, NA, "grey85"), pt.cex = c(1.6, 0.6, 1.6, 0.9, NA, NA, 1.6),
-         lty = c(NA, 1, NA, NA, 3, 5, NA),
-         col = c("#1F618D", "black", "grey50", "#C0392B", "grey30", "#1E8449", "grey85"),
-         legend = c("Posterior of one TimeOptBMCMC run, at its prior mean (width: density)",
-                    paste("Posterior mean", pm, "1 SD of that run"),
-                    paste("Run with a wide prior (5 SD): mean", pm, "1 SD"),
-                    "Published k (left edge)", "Posterior = prior mean (1:1 line)",
-                    "Farhat et al. (2022a) value at that age", "Below the geological floor (samples dropped)"))
-  mtext(paste("x: prior mean of k (arcsec/yr), nine TimeOptBMCMC runs at -2 to +2 SD;  y: posterior of k (arcsec/yr);",
-              "same scale on both axes"), side = 3, line = -0.9, cex = 0.6)
-  dev.off()
 }
+par(mar = c(0, 0, 0, 0), pty = "m")
+plot.new()
+legend("center", ncol = 2, bty = "n", cex = 1.1, x.intersp = 0.8, text.width = c(0.33, 0.33),
+       pch = c(22, 21, NA, NA, 22, 22, 25, 22),
+       pt.bg = c("#5DADE2", "white", NA, NA, publ_fill, "#ABB2B9", "black", "grey85"),
+       pt.cex = c(1.6, 0.9, NA, NA, 1.6, 1.6, 0.8, 1.6),
+       lty = c(NA, 1, 3, 5, NA, NA, NA, NA),
+       col = c("#1F618D", "black", "grey30", "#1E8449", publ_border, "#566573", "black", "grey85"),
+       legend = c("Posterior of one run, at its prior mean (width: density)",
+                  paste("Posterior mean", pm, "1 SD of that run"), "Posterior = prior mean (1:1 line)",
+                  "Farhat et al. (2022) value at that age", paste("P: published k", pm, "1 SD (line: mean)"),
+                  "W: run with a five-times wider prior (diamond: mean)",
+                  "Arrowhead and value: its mean, outside the plausible range",
+                  "Below the geological floor (samples dropped)"))
+mtext(paste("x: prior mean of k (arcsec/yr), nine TimeOptBMCMC runs at -2 to +2 SD;  y: posterior of k (arcsec/yr);",
+            "both centred on the Farhat et al. (2022) value"), side = 3, line = -0.9, cex = 0.75)
+end_figure("Figure_S1")
 
-# Figure S3: the estimates set by the data or by an observation, and the curve of k against age ####
+# Figure S2: the curve of k against age from the estimates set by the data or by an observation ####
+# Only the results of this study, 0-2600 Ma: the k of the runs of every estimate that enters the curve (no published
+# values, no solutions at the model value), the two curves, and the Farhat et al. (2022) solution for comparison.
 used <- table1[table1$reading %in% c("D strong", "D weak", "O"), ]
 weak <- used$reading != "D strong"
 used_pch <- method_pch[used$published_method]
@@ -1090,78 +1397,43 @@ colour_data <- "#239B56"
 used_colour <- rep(colour_data, nrow(used))
 used_colour[used$reading == "O"] <- "#E67E22"
 oldest <- max(used$age_Ma)
-for (device in c("png", "tiff")) {
-  open_figure("Figure_S3", device, 10, 6.4)
-  layout(matrix(c(1, 2), ncol = 1), heights = c(1, 0.26))
-  par(mar = c(3.8, 4.2, 3.2, 1), mgp = c(2.3, 0.7, 0))
-  plot(NA, xlim = c(0, 1), ylim = c(48, 125), log = "y", xaxs = "i", xaxt = "n", yaxt = "n", xlab = "Age (Ma)",
-       ylab = "k (arcsec/yr, log scale)")
-  axis_time(FALSE)
-  time_background()
-  c4 <- curve_all[curve_all$age_Ma <= 2600, ]
-  polygon(tx(c(c4$age_Ma, rev(c4$age_Ma))), c(c4$q025, rev(c4$q975)), col = "#D3540030", border = NA)
-  lines(tx(c4$age_Ma[c4$age_Ma <= oldest]), c4$median[c4$age_Ma <= oldest], lwd = 1.6, col = "#D35400")
-  lines(tx(c4$age_Ma[c4$age_Ma >= oldest]), c4$median[c4$age_Ma >= oldest], lwd = 1.4, lty = 2, col = "#D35400")
-  cs <- curve_strong[curve_strong$age_Ma <= max(used$age_Ma[!weak]), ]
-  lines(tx(cs$age_Ma), cs$q025, lty = 3, lwd = 0.8, col = "#6C3483")
-  lines(tx(cs$age_Ma), cs$q975, lty = 3, lwd = 0.8, col = "#6C3483")
-  lines(tx(cs$age_Ma), cs$median, lwd = 1.3, lty = 5, col = "#6C3483")
-  abline(h = k_now, lty = 4, col = "grey40")
-  segments(tx(used$age_Ma), used$published_mean, tx(used$age_Ma), used$main_k, col = "grey70", lwd = 0.8)
-  points(tx(used$age_Ma), used$published_mean, pch = 4, col = "grey55", cex = 0.6)
-  arrows(tx(used$age_Ma), used$main_k - used$main_sd, tx(used$age_Ma), used$main_k + used$main_sd, angle = 90,
-         code = 3, length = 0.012, col = used_colour)
-  points(tx(used$age_Ma), used$main_k, pch = used_pch, col = used_colour, bg = "white", cex = 1)
-  # solutions at the model value (M): shown, but not used for the curve
-  model <- table1[table1$reading == "M", ]
-  arrows(tx(model$age_Ma), model$main_k - model$main_sd, tx(model$age_Ma), model$main_k + model$main_sd, angle = 90,
-         code = 3, length = 0.012, col = "#F5B041")
-  points(tx(model$age_Ma), model$main_k, pch = 5, col = "#D68910", bg = "white", cex = 0.9)
-  box()
-  u <- par("usr")
-  gts_bar(10^u[4] * 1.005, 10^u[4] * 1.10)
-  par(mar = c(0, 0, 0, 0))
-  plot.new()
-  legend("center", ncol = 2, bty = "n", cex = 0.72,
-         pch = c(16, 17, 0, 5, 1, 4, NA, NA, NA, NA),
-         col = c(colour_data, colour_data, "#E67E22", "#D68910", colour_data, "grey55", "black", "#D35400", "#6C3483",
-                 "grey45"),
-         lty = c(NA, NA, NA, NA, NA, NA, 1, 1, 5, 2), lwd = c(NA, NA, NA, NA, NA, NA, 1.4, 1.6, 1.3, 1),
-         legend = c("Set by the data: published with TimeOptB", "Set by the data: published with TimeOptMCMC",
-                    "Orange: set by an observation (Hakatai, Dales Gorge; open: weak)",
-                    "Solution at the model value, not picked by the data (M; not in the curve)", "Open: weak reading",
-                    "Published value (joined to the value of the runs)", "Farhat et al. (2022a), with envelope",
-                    "This study: k(t) from these estimates (median, 95%; weak ones penalised)",
-                    "Same, strong readings only (dotted: 95%)", "TimeOptB prior, 2 SD"))
-  dev.off()
-}
-
-# Figure S4: the curve from today to the formation of the Earth ####
-for (device in c("png", "tiff")) {
-  open_figure("Figure_S4", device, 10, 5.2)
-  par(mar = c(4, 4.5, 1, 1), mgp = c(2.5, 0.7, 0))
-  plot(NA, xlim = c(0, 4540), ylim = c(48, 3000), log = "y", xaxs = "i", xlab = "Age (Ma)",
-       ylab = "k (arcsec/yr, log scale)", las = 1, yaxt = "n")
-  axis(2, at = c(50, 70, 100, 200, 500, 1000, 2000), las = 1)
-  polygon(c(astrogeo$age, rev(astrogeo$age)), c(astrogeo$lo, rev(astrogeo$hi)), col = "#2C3E5040", border = NA)
-  lines(astrogeo$age, astrogeo$pre, lwd = 1.4)
-  polygon(c(curve_all$age_Ma, rev(curve_all$age_Ma)), c(curve_all$q025, rev(curve_all$q975)), col = "#D3540030",
-          border = NA)
-  lines(curve_all$age_Ma[curve_all$age_Ma <= oldest], curve_all$median[curve_all$age_Ma <= oldest], lwd = 1.6,
-        col = "#D35400")
-  lines(curve_all$age_Ma[curve_all$age_Ma >= oldest], curve_all$median[curve_all$age_Ma >= oldest], lwd = 1.4, lty = 2,
-        col = "#D35400")
-  arrows(used$age_Ma, used$main_k - used$main_sd, used$age_Ma, used$main_k + used$main_sd, angle = 90, code = 3,
-         length = 0.02, col = used_colour)
-  points(used$age_Ma, used$main_k, pch = 16, cex = 0.7, col = used_colour)
-  abline(h = k_now, lty = 4, col = "grey40")
-  abline(v = 4425, lty = 3, col = "grey40")
-  text(4400, 1500, "Moon formation (4425 Ma), k of 2000 or more:\nused only as the upper bound of the curve", adj = 1,
-       cex = 0.7)
-  legend("topleft", bty = "n", cex = 0.75, lty = c(1, 1, 2, NA), pch = c(NA, NA, NA, 16),
-         lwd = c(1.4, 1.6, 1.4, NA), col = c("black", "#D35400", "#D35400", colour_data),
-         legend = c("Farhat et al. (2022a, 2022b), AstroGeo22, with envelope", "This study: monotone k(t), median and 95%",
-                    paste0("Beyond the oldest estimate (", oldest, " Ma): extrapolation"),
-                    paste("Estimates set by the data (", pm, " 1 SD)", sep = "")))
-  dev.off()
-}
+start_figure(10, 6.6)
+layout(matrix(c(1, 2), ncol = 1), heights = c(1, 0.28))
+par(mar = c(3.8, 4.2, 3.2, 1), mgp = c(2.3, 0.7, 0))
+plot(NA, xlim = c(0, 1), ylim = c(48, 125), log = "y", xaxs = "i", xaxt = "n", yaxt = "n", xlab = "Age (Ma)",
+     ylab = "k (arcsec/yr, log scale)")
+axis_time(FALSE)
+time_background()
+c4 <- curve_all[curve_all$age_Ma <= 2600, ]
+polygon(tx(c(c4$age_Ma, rev(c4$age_Ma))), c(c4$q025, rev(c4$q975)), col = "#D3540030", border = NA)
+lines(tx(c4$age_Ma[c4$age_Ma <= oldest]), c4$median[c4$age_Ma <= oldest], lwd = 1.6, col = "#D35400")
+lines(tx(c4$age_Ma[c4$age_Ma >= oldest]), c4$median[c4$age_Ma >= oldest], lwd = 1.4, lty = 2, col = "#D35400")
+cs <- curve_strong[curve_strong$age_Ma <= max(used$age_Ma[!weak]), ]
+lines(tx(cs$age_Ma), cs$q025, lty = 3, lwd = 0.8, col = "#6C3483")
+lines(tx(cs$age_Ma), cs$q975, lty = 3, lwd = 0.8, col = "#6C3483")
+lines(tx(cs$age_Ma), cs$median, lwd = 1.3, lty = 5, col = "#6C3483")
+abline(h = k_now, lty = 4, col = "grey40")
+arrows(tx(used$age_Ma), used$main_k - used$main_sd, tx(used$age_Ma), used$main_k + used$main_sd, angle = 90,
+       code = 3, length = 0.012, col = used_colour)
+points(tx(used$age_Ma), used$main_k, pch = used_pch, col = used_colour, bg = "white", cex = 1)
+box()
+u <- par("usr")
+gts_bar(10^u[4] * 1.005, 10^u[4] * 1.10)
+par(mar = c(0, 0, 0, 0))
+plot.new()
+# one legend entry per kind of symbol in the panel: colour = reading, shape = method of the published estimate
+# (circle: TimeOptB, triangle: TimeOptMCMC, square: TimeOptBMCMC), open = weak
+legend("center", ncol = 2, bty = "n", cex = 0.72,
+       pch = c(16, 17, 1, 2, 2, 0, NA, NA, NA, NA),
+       col = c(colour_data, colour_data, colour_data, colour_data, "#E67E22", "#E67E22", "black", "#D35400",
+               "#6C3483", "grey45"),
+       lty = c(NA, NA, NA, NA, NA, NA, 1, 1, 5, 2), lwd = c(NA, NA, NA, NA, NA, NA, 1.4, 1.6, 1.3, 1),
+       legend = c("Set by the data, strong; published with TimeOptB",
+                  "Set by the data, strong; published with TimeOptMCMC",
+                  "Set by the data, weak; published with TimeOptB", "Set by the data, weak; published with TimeOptMCMC",
+                  "Set by an observation: Dales Gorge (published with TimeOptMCMC)",
+                  "Set by an observation: Hakatai (published with TimeOptBMCMC)",
+                  "Farhat et al. (2022), with envelope",
+                  "This study: k(t) from these estimates (median, 95%; weak ones penalised)",
+                  "Same, strong readings only (dotted: 95%)", "TimeOptB prior, 2 SD"))
+end_figure("Figure_S2")
